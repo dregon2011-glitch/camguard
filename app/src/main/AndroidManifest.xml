@@ -3,11 +3,8 @@
 
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
-    <uses-permission android:name="android.permission.ACCESS_BACKGROUND_LOCATION" />
 
-    <application
-        android:label="CamGuard 위치 검증">
-
+    <application android:label="CamGuard">
         <activity
             android:name=".MainActivity"
             android:exported="true">
@@ -16,10 +13,5 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
-
-
-        <receiver
-            android:name=".GeofenceReceiver"
-            android:exported="false" />
     </application>
 </manifest>
