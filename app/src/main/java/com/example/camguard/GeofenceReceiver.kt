@@ -21,12 +21,7 @@ class GeofenceReceiver : BroadcastReceiver() {
             Geofence.GEOFENCE_TRANSITION_EXIT -> false
             else -> return
         }
-        val ok = AdminReceiver.setCameraBlocked(context, blocked)
-        val msg = when {
-            !ok -> "Device Owner가 아니라 카메라를 제어할 수 없음"
-            blocked -> "부대 진입: 카메라 차단"
-            else -> "부대 이탈: 카메라 허용"
-        }
+        val msg = if (blocked) "테스트 영역 진입" else "테스트 영역 이탈"
         Log.i("CamGuard", msg)
         Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
     }
