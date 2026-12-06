@@ -23,7 +23,7 @@ import com.google.android.gms.location.LocationResult
 import com.google.android.gms.location.LocationServices
 import com.google.android.gms.location.Priority
 import org.osmdroid.config.Configuration
-import org.osmdroid.tileprovider.tilesource.TileSourceFactory
+import org.osmdroid.tileprovider.tilesource.XYZTileSource
 import org.osmdroid.util.GeoPoint
 import org.osmdroid.views.MapView
 import org.osmdroid.views.overlay.Marker
@@ -111,7 +111,7 @@ class MainActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         Configuration.getInstance().load(this, getSharedPreferences("osmdroid", MODE_PRIVATE))
-        Configuration.getInstance().userAgentValue = packageName // OSM 지도 사용 규칙
+        Configuration.getInstance().userAgentValue = "CamGuard-demo/0.6"
         window.statusBarColor = bg
         area = loadArea()
 
@@ -146,7 +146,11 @@ class MainActivity : Activity() {
 
         // 지도
         map = MapView(this).apply {
-            setTileSource(TileSourceFactory.MAPNIK)
+            // OSM 공식 서버는 앱 요청을 막으므로 CARTO 지도(OSM 데이터, 키 불필요)를 사용
+            setTileSource(XYZTileSource(
+                "CartoDark", 0, 20, 256, ".png",
+                arrayOf("a", "b", "c", "d").map { "https://$it.basemaps.cartocdn.com/dark_all/" }.toTypedArray()
+            ))
             setMultiTouchControls(true)
             controller.setZoom(17.5)
             controller.setCenter(area.center)
@@ -170,7 +174,10 @@ class MainActivity : Activity() {
             clipToOutline = true
             addView(map, LinearLayout.LayoutParams(-1, -1))
         }
-        root.addView(mapFrame, LinearLayout.LayoutParams(-1, 0, 1f).apply { bottomMargin = dp(12) })
+        root.addView(mapFrame, LinearLayout.LayoutParams(-1, 0, 1f))
+        root.addView(text("© OpenStreetMap contributors © CARTO", 10f, textSub).apply {
+            gravity = Gravity.END; setPadding(0, dp(3), dp(4), dp(9))
+        }, LinearLayout.LayoutParams(-1, -2))
 
         // 버튼
         drawButton = pill("구역 그리기", Color.parseColor("#334155"), textMain) { toggleDrawing() }

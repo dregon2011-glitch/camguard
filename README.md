@@ -1,4 +1,4 @@
-# CamGuard v0.5 (시범 앱)
+# CamGuard v0.6 (시범 앱)
 
 실제 카메라는 막지 않는 시뮬레이션 앱이다.
 
@@ -11,9 +11,10 @@
 
 ## 필요한 것
 - 위치 권한 (앱 사용 중에만 허용으로 충분)
-- 인터넷 (지도 표시용, OpenStreetMap)
+- 인터넷 (지도 표시용, CARTO 지도 · OpenStreetMap 데이터)
 
 ## 빌드 / 설치
 GitHub에 올리면 `.github/workflows/build.yml`이 APK를 만든다.
 Actions > 실행 기록 > 맨 아래 Artifacts > `camguard-apk`.
 APK를 폰에서 열어 설치한다. (adb, 관리자 등록 필요 없음)
+
