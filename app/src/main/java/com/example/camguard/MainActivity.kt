@@ -35,12 +35,6 @@ class MainActivity : Activity() {
             addView(status)
             addView(button("1. 위치 권한 요청") { requestLocation() })
             addView(button("2. 부대 영역 등록") { registerGeofence() })
-            addView(button("수동 차단 (테스트)") { manual(true) })
-            addView(button("수동 해제 (테스트)") { manual(false) })
-            addView(button("관리자 해제 (앱 삭제 전)") {
-                AdminReceiver.releaseOwner(this@MainActivity)
-                refresh()
-            })
         }
         setContentView(root)
     }
@@ -57,8 +51,7 @@ class MainActivity : Activity() {
 
     private fun refresh() {
         status.text = """
-            Device Owner: ${if (AdminReceiver.isDeviceOwner(this)) "O" else "X"}
-            카메라: ${if (AdminReceiver.isCameraBlocked(this)) "차단" else "허용"}
+            설치 검증용: 카메라 제어 없음
             위치 권한: ${if (granted(Manifest.permission.ACCESS_FINE_LOCATION)) "O" else "X"}
             백그라운드 위치: ${if (granted(Manifest.permission.ACCESS_BACKGROUND_LOCATION)) "항상 허용" else "X"}
         """.trimIndent()
@@ -106,10 +99,6 @@ class MainActivity : Activity() {
             .addOnFailureListener { toast("등록 실패: ${it.message}") }
     }
 
-    private fun manual(blocked: Boolean) {
-        if (!AdminReceiver.setCameraBlocked(this, blocked)) toast("Device Owner 등록이 필요합니다")
-        refresh()
-    }
 
     private fun toast(msg: String) = Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
 }
