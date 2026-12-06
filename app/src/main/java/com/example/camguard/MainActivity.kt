@@ -23,7 +23,7 @@ import com.google.android.gms.location.LocationResult
 import com.google.android.gms.location.LocationServices
 import com.google.android.gms.location.Priority
 import org.osmdroid.config.Configuration
-import org.osmdroid.tileprovider.tilesource.XYZTileSource
+import org.osmdroid.tileprovider.tilesource.XYTileSource
 import org.osmdroid.util.GeoPoint
 import org.osmdroid.views.MapView
 import org.osmdroid.views.overlay.Marker
@@ -147,7 +147,7 @@ class MainActivity : Activity() {
         // 지도
         map = MapView(this).apply {
             // OSM 공식 서버는 앱 요청을 막으므로 CARTO 지도(OSM 데이터, 키 불필요)를 사용
-            setTileSource(XYZTileSource(
+            setTileSource(XYTileSource(
                 "CartoDark", 0, 20, 256, ".png",
                 arrayOf("a", "b", "c", "d").map { "https://$it.basemaps.cartocdn.com/dark_all/" }.toTypedArray()
             ))
