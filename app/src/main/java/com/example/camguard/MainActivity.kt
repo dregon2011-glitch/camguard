@@ -7,6 +7,7 @@ import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.location.Location
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -16,15 +17,15 @@ import android.view.View
 import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.TextView
-import android.widget.Toast
 import com.google.android.gms.location.LocationCallback
 import com.google.android.gms.location.LocationRequest
 import com.google.android.gms.location.LocationResult
 import com.google.android.gms.location.LocationServices
 import com.google.android.gms.location.Priority
 import org.osmdroid.config.Configuration
-import org.osmdroid.tileprovider.tilesource.XYTileSource
+import org.osmdroid.tileprovider.tilesource.OnlineTileSourceBase
 import org.osmdroid.util.GeoPoint
+import org.osmdroid.util.MapTileIndex
 import org.osmdroid.views.MapView
 import org.osmdroid.views.overlay.Marker
 import org.osmdroid.views.overlay.Overlay
@@ -37,10 +38,10 @@ import kotlin.math.min
 import kotlin.math.sin
 
 /**
- * 시뮬레이션 앱 (실제 카메라는 막지 않음)
- * - 기본: 실제 GPS 위치가 부대 사각형 안이면 "자동 잠금", 밖이면 "자동 해제" 표시
- * - 구역 그리기: 지도에서 손가락으로 대각선을 끌어 사각형 지정
- * - 시범 운용(부가 기능): 가상 인원이 사각형 안팎을 자동으로 오가며 잠금/해제를 시연
+ * 시범 앱 (실제 카메라는 막지 않음)
+ * - 홈: 실제 GPS 위치가 부대 사각형 안이면 "자동 잠금", 밖이면 "자동 해제" 표시
+ * - 구역 설정 화면: 지도에서 손가락으로 대각선을 끌어 사각형 지정
+ * - 시범 운용 화면: 지도 위에서 가상 인원이 구역 안팎을 오가며 잠금/해제를 시연
  */
 class MainActivity : Activity() {
 
@@ -50,8 +51,19 @@ class MainActivity : Activity() {
         val center get() = GeoPoint((n + s) / 2, (e + w) / 2)
     }
 
+    private enum class Screen { HOME, SETUP, DEMO }
+
     // 기본 구역: 원주 통일아파트 부근 (가로·세로 약 230m)
     private val defaultArea = Area(37.33518, 37.33311, 127.95875, 127.95614)
+
+    // Esri 위성지도 (키 불필요). 타일 주소 순서가 z/y/x 라서 직접 만든다.
+    private val esriImagery = object : OnlineTileSourceBase(
+        "EsriImagery", 0, 19, 256, ".jpg",
+        arrayOf("https://services.arcgisonline.com/arcgis/rest/services/World_Imagery/MapServer/tile/")
+    ) {
+        override fun getTileURLString(index: Long) = baseUrl +
+            "${MapTileIndex.getZoom(index)}/${MapTileIndex.getY(index)}/${MapTileIndex.getX(index)}"
+    }
 
     // 색상
     private val bg = Color.parseColor("#0F172A")
@@ -63,17 +75,19 @@ class MainActivity : Activity() {
     private val gray = Color.parseColor("#475569")
     private val blue = Color.parseColor("#3B82F6")
     private val amber = Color.parseColor("#F59E0B")
+    private val slate = Color.parseColor("#334155")
 
     private val prefs by lazy { getSharedPreferences("camguard", MODE_PRIVATE) }
     private val fused by lazy { LocationServices.getFusedLocationProviderClient(this) }
     private val handler = Handler(Looper.getMainLooper())
 
     private lateinit var area: Area
+    private var screen = Screen.HOME
     private var drawing = false
     private var drawStart: GeoPoint? = null
-    private var demo = false
     private var demoT = 0.0
     private var lastInside: Boolean? = null
+    private var lastGps: GeoPoint? = null
     private val log = ArrayDeque<String>()
 
     private lateinit var map: MapView
@@ -83,15 +97,20 @@ class MainActivity : Activity() {
     private lateinit var heroIcon: TextView
     private lateinit var heroTitle: TextView
     private lateinit var heroSub: TextView
+    private lateinit var homeBox: LinearLayout
+    private lateinit var areaSummary: TextView
+    private lateinit var mapBox: LinearLayout
+    private lateinit var mapHint: TextView
+    private lateinit var mapButtons: LinearLayout
+    private lateinit var modeButton: Button
+    private lateinit var doneButton: Button
     private lateinit var logText: TextView
-    private lateinit var drawButton: Button
-    private lateinit var demoButton: Button
 
     private val gpsCallback = object : LocationCallback() {
         override fun onLocationResult(result: LocationResult) {
-            if (demo) return
             val loc = result.lastLocation ?: return
-            update(GeoPoint(loc.latitude, loc.longitude), "실제 위치")
+            lastGps = GeoPoint(loc.latitude, loc.longitude)
+            if (screen != Screen.DEMO) update(lastGps!!, "실제 위치")
         }
     }
 
@@ -102,8 +121,7 @@ class MainActivity : Activity() {
             val c = area.center
             val halfLat = (area.n - area.s) / 2
             val halfLng = (area.e - area.w) / 2
-            val p = GeoPoint(c.latitude + 0.5 * halfLat * sin(2 * demoT), c.longitude + 2 * halfLng * sin(demoT))
-            update(p, "가상 인원")
+            update(GeoPoint(c.latitude + 0.5 * halfLat * sin(2 * demoT), c.longitude + 2 * halfLng * sin(demoT)), "가상 인원")
             handler.postDelayed(this, 100)
         }
     }
@@ -111,7 +129,7 @@ class MainActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         Configuration.getInstance().load(this, getSharedPreferences("osmdroid", MODE_PRIVATE))
-        Configuration.getInstance().userAgentValue = "CamGuard-demo/0.6"
+        Configuration.getInstance().userAgentValue = "CamGuard-demo/0.7"
         window.statusBarColor = bg
         area = loadArea()
 
@@ -127,7 +145,7 @@ class MainActivity : Activity() {
             setPadding(0, dp(2), 0, dp(12))
         })
 
-        // 상태 카드 (가로형)
+        // 상태 카드 (모든 화면에서 보임)
         heroIcon = text("", 40f, Color.WHITE)
         heroTitle = text("", 22f, Color.WHITE, bold = true)
         heroSub = text("", 13f, Color.parseColor("#F8FAFC"))
@@ -144,19 +162,27 @@ class MainActivity : Activity() {
         }
         root.addView(hero, spaced())
 
-        // 지도
+        // ----- 홈 화면 -----
+        areaSummary = text("", 14f, textMain).apply { setPadding(0, 0, 0, dp(10)) }
+        homeBox = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(card(
+                "부대 구역",
+                areaSummary,
+                pill("🗺  지도에서 구역 설정", slate, textMain) { go(Screen.SETUP) }
+            ), spaced())
+            addView(pill("▶  시범 운용 시작", blue, Color.WHITE) { go(Screen.DEMO) }, spaced())
+        }
+        root.addView(homeBox)
+
+        // ----- 지도 화면 (구역 설정 / 시범 운용) -----
         map = MapView(this).apply {
-            // OSM 공식 서버는 앱 요청을 막으므로 CARTO 지도(OSM 데이터, 키 불필요)를 사용
-            setTileSource(XYTileSource(
-                "CartoDark", 0, 20, 256, ".png",
-                arrayOf("a", "b", "c", "d").map { "https://$it.basemaps.cartocdn.com/dark_all/" }.toTypedArray()
-            ))
+            setTileSource(esriImagery)
             setMultiTouchControls(true)
             controller.setZoom(17.5)
-            controller.setCenter(area.center)
         }
         areaShape = Polygon().apply {
-            fillPaint.color = Color.argb(60, 239, 68, 68)
+            fillPaint.color = Color.argb(70, 239, 68, 68)
             outlinePaint.color = red
             outlinePaint.strokeWidth = dp(3).toFloat()
         }
@@ -169,37 +195,38 @@ class MainActivity : Activity() {
         map.overlays.add(person)
         map.overlays.add(drawOverlay)
         drawArea()
-        val mapFrame = LinearLayout(this).apply {
-            background = round(cardBg, 16)
-            clipToOutline = true
-            addView(map, LinearLayout.LayoutParams(-1, -1))
-        }
-        root.addView(mapFrame, LinearLayout.LayoutParams(-1, 0, 1f))
-        root.addView(text("© OpenStreetMap contributors © CARTO", 10f, textSub).apply {
-            gravity = Gravity.END; setPadding(0, dp(3), dp(4), dp(9))
-        }, LinearLayout.LayoutParams(-1, -2))
 
-        // 버튼
-        drawButton = pill("구역 그리기", Color.parseColor("#334155"), textMain) { toggleDrawing() }
-        demoButton = pill("시범 운용 시작", blue, Color.WHITE) { toggleDemo() }
-        root.addView(LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            addView(drawButton, LinearLayout.LayoutParams(0, dp(52), 1f).apply { marginEnd = dp(8) })
-            addView(demoButton, LinearLayout.LayoutParams(0, dp(52), 1f))
-        }, spaced())
-
-        // 운용 기록
-        logText = text("기록 없음", 12f, textSub)
-        root.addView(LinearLayout(this).apply {
+        mapHint = text("", 13f, textSub).apply { setPadding(dp(2), 0, 0, dp(8)) }
+        mapBox = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(12), dp(16), dp(12))
-            background = round(cardBg, 14)
-            addView(text("운용 기록", 12f, textSub, bold = true).apply { setPadding(0, 0, 0, dp(4)) })
-            addView(logText)
-        })
+            addView(mapHint)
+            addView(LinearLayout(context).apply {
+                background = round(cardBg, 16)
+                clipToOutline = true
+                addView(map, LinearLayout.LayoutParams(-1, -1))
+            }, LinearLayout.LayoutParams(-1, 0, 1f))
+            addView(text("Imagery: Esri, Vantor, Earthstar Geographics, GIS User Community", 9f, textSub).apply {
+                gravity = Gravity.END; setPadding(0, dp(3), dp(4), dp(8))
+            }, LinearLayout.LayoutParams(-1, -2))
+        }
+        root.addView(mapBox, LinearLayout.LayoutParams(-1, 0, 1f))
+
+        modeButton = pill("", slate, textMain) { setDrawing(!drawing) }
+        doneButton = pill("", blue, Color.WHITE) { go(Screen.HOME) }
+        mapButtons = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            addView(modeButton, LinearLayout.LayoutParams(0, dp(52), 1f).apply { marginEnd = dp(8) })
+            addView(doneButton, LinearLayout.LayoutParams(0, dp(52), 1f))
+        }
+        root.addView(mapButtons, spaced())
+
+        // 운용 기록 (모든 화면에서 보임)
+        logText = text("기록 없음", 12f, textSub)
+        root.addView(card("운용 기록", logText))
 
         setContentView(root)
         showStatus(null, "현재 위치 확인 중…")
+        go(Screen.HOME)
 
         if (!hasLocation()) {
             requestPermissions(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION), 1)
@@ -210,7 +237,7 @@ class MainActivity : Activity() {
         super.onResume()
         map.onResume()
         startGps()
-        if (demo) handler.post(demoTick)
+        if (screen == Screen.DEMO) handler.post(demoTick)
     }
 
     override fun onPause() {
@@ -220,9 +247,74 @@ class MainActivity : Activity() {
         handler.removeCallbacks(demoTick)
     }
 
+    @Deprecated("Deprecated in Java")
+    override fun onBackPressed() {
+        if (screen != Screen.HOME) go(Screen.HOME) else super.onBackPressed()
+    }
+
     override fun onRequestPermissionsResult(code: Int, perms: Array<out String>, results: IntArray) {
         super.onRequestPermissionsResult(code, perms, results)
         startGps()
+    }
+
+    // ---------- 화면 전환 ----------
+
+    private fun go(next: Screen) {
+        if (screen == Screen.DEMO && next != Screen.DEMO) {
+            handler.removeCallbacks(demoTick)
+            addLog("■ 시범 운용 종료 · 실제 GPS로 복귀")
+        }
+        screen = next
+        drawing = false
+        lastInside = null
+
+        homeBox.visibility = if (next == Screen.HOME) View.VISIBLE else View.GONE
+        mapBox.visibility = if (next == Screen.HOME) View.GONE else View.VISIBLE
+        mapButtons.visibility = mapBox.visibility
+        modeButton.visibility = if (next == Screen.SETUP) View.VISIBLE else View.GONE
+
+        when (next) {
+            Screen.HOME -> {
+                areaSummary.text = summary()
+                person.icon = dot(blue)
+                val gps = lastGps
+                if (gps != null) update(gps, "실제 위치") else showStatus(null, "현재 위치 확인 중…")
+            }
+            Screen.SETUP -> {
+                setDrawing(false)
+                doneButton.text = "완료"
+                person.icon = dot(blue)
+                lastGps?.let { person.position = it }
+                map.controller.setCenter(area.center)
+            }
+            Screen.DEMO -> {
+                doneButton.text = "■  시범 운용 종료"
+                mapHint.text = "가상 인원(주황 점)이 구역을 자동으로 오갑니다"
+                person.icon = dot(amber)
+                map.controller.setCenter(area.center)
+                demoT = 0.0
+                addLog("▶ 시범 운용 시작")
+                handler.post(demoTick)
+            }
+        }
+        map.invalidate()
+    }
+
+    private fun setDrawing(on: Boolean) {
+        drawing = on
+        modeButton.text = if (on) "✋  지도 이동으로" else "✏  사각형 그리기"
+        modeButton.background = round(if (on) amber else slate, 14)
+        mapHint.text = if (on) "손가락으로 대각선을 끌어 사각형을 그리세요"
+        else "지도를 움직여 위치를 찾은 뒤 '사각형 그리기'를 누르세요"
+    }
+
+    private fun summary(): String {
+        val wide = FloatArray(1)
+        val tall = FloatArray(1)
+        Location.distanceBetween(area.center.latitude, area.w, area.center.latitude, area.e, wide)
+        Location.distanceBetween(area.s, area.center.longitude, area.n, area.center.longitude, tall)
+        val name = if (prefs.contains("n")) "직접 지정한 구역" else "기본 구역 (원주 통일아파트 부근)"
+        return "$name\n가로 ${wide[0].toInt()}m × 세로 ${tall[0].toInt()}m"
     }
 
     // ---------- 위치 / 판정 ----------
@@ -233,7 +325,7 @@ class MainActivity : Activity() {
     @SuppressLint("MissingPermission")
     private fun startGps() {
         if (!hasLocation()) {
-            if (!demo) showStatus(null, "위치 권한이 필요합니다 (시범 운용은 사용 가능)")
+            if (screen == Screen.HOME) showStatus(null, "위치 권한이 필요합니다 (시범 운용은 사용 가능)")
             return
         }
         val request = LocationRequest.Builder(Priority.PRIORITY_HIGH_ACCURACY, 3000L).build()
@@ -281,34 +373,7 @@ class MainActivity : Activity() {
         logText.text = log.joinToString("\n")
     }
 
-    // ---------- 시범 운용 ----------
-
-    private fun toggleDemo() {
-        demo = !demo
-        lastInside = null
-        if (demo) {
-            demoT = 0.0
-            person.icon = dot(amber)
-            map.controller.animateTo(area.center)
-            addLog("▶ 시범 운용 시작")
-            handler.post(demoTick)
-        } else {
-            handler.removeCallbacks(demoTick)
-            person.icon = dot(blue)
-            addLog("■ 시범 운용 종료 · 실제 GPS로 복귀")
-            showStatus(null, "현재 위치 확인 중…")
-        }
-        demoButton.text = if (demo) "시범 운용 중지" else "시범 운용 시작"
-        demoButton.background = round(if (demo) amber else blue, 14)
-    }
-
     // ---------- 구역 그리기 ----------
-
-    private fun toggleDrawing() {
-        drawing = !drawing
-        drawButton.text = if (drawing) "그리기 취소" else "구역 그리기"
-        if (drawing) toast("지도 위에서 손가락으로 대각선을 끌어 사각형을 그리세요")
-    }
 
     // 그리기 모드일 때만 터치를 가로채서 지도 이동 대신 사각형을 그린다
     private val drawOverlay = object : Overlay() {
@@ -321,8 +386,7 @@ class MainActivity : Activity() {
                 MotionEvent.ACTION_UP -> drawStart?.let {
                     setArea(it, p)
                     saveArea()
-                    drawing = false
-                    drawButton.text = "구역 그리기"
+                    setDrawing(false)
                     lastInside = null
                     addLog("✏ 부대 구역 변경")
                 }
@@ -364,8 +428,6 @@ class MainActivity : Activity() {
 
     // ---------- 화면 부품 ----------
 
-    private fun toast(msg: String) = Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
-
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
 
     private fun round(color: Int, radiusDp: Int) = GradientDrawable().apply {
@@ -387,6 +449,14 @@ class MainActivity : Activity() {
         if (bold) typeface = Typeface.DEFAULT_BOLD
     }
 
+    private fun card(title: String, vararg children: View) = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL
+        setPadding(dp(16), dp(12), dp(16), dp(12))
+        background = round(cardBg, 14)
+        addView(text(title, 12f, textSub, bold = true).apply { setPadding(0, 0, 0, dp(6)) })
+        children.forEach { addView(it) }
+    }
+
     private fun pill(label: String, fill: Int, fg: Int, onClick: () -> Unit) = Button(this).apply {
         text = label
         isAllCaps = false
@@ -395,6 +465,7 @@ class MainActivity : Activity() {
         typeface = Typeface.DEFAULT_BOLD
         background = round(fill, 14)
         stateListAnimator = null
+        minHeight = dp(52)
         setOnClickListener { onClick() }
     }
 
