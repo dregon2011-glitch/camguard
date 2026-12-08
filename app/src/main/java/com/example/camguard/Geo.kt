@@ -59,6 +59,26 @@ object Geo {
         return inside
     }
 
+    /** 점에서 다각형 테두리까지의 최단 거리(m). 좁은 범위라 평면 근사로 계산 */
+    fun distanceToEdgeM(poly: List<GeoPoint>, p: GeoPoint): Double {
+        val mPerLat = 111_320.0
+        val mPerLng = 111_320.0 * cos(Math.toRadians(p.latitude))
+        fun xy(g: GeoPoint) = Pair((g.longitude - p.longitude) * mPerLng, (g.latitude - p.latitude) * mPerLat)
+        var best = Double.MAX_VALUE
+        for (i in poly.indices) {
+            val (ax, ay) = xy(poly[i])
+            val (bx, by) = xy(poly[(i + 1) % poly.size])
+            val dx = bx - ax
+            val dy = by - ay
+            val len2 = dx * dx + dy * dy
+            val t = if (len2 == 0.0) 0.0 else (-(ax * dx + ay * dy) / len2).coerceIn(0.0, 1.0)
+            val cx = ax + t * dx
+            val cy = ay + t * dy
+            best = minOf(best, sqrt(cx * cx + cy * cy))
+        }
+        return best
+    }
+
     /** 입력 순서와 상관없이 중심 기준 각도순으로 정렬해 테두리가 꼬이지 않게 한다 (MGRS 입력용) */
     fun sortAround(pts: List<GeoPoint>): List<GeoPoint> {
         val cLat = pts.map { it.latitude }.average()

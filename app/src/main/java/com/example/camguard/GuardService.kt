@@ -6,9 +6,12 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import com.google.android.gms.location.LocationCallback
 import com.google.android.gms.location.LocationRequest
 import com.google.android.gms.location.LocationResult
@@ -17,60 +20,111 @@ import com.google.android.gms.location.Priority
 import org.osmdroid.util.GeoPoint
 
 /**
- * 앱을 닫아도 동작하는 감시 서비스 (상단 알림 유지).
- * 5초마다 실제 GPS로 부대 구역 안/밖을 판정하고, 바뀌면 카메라를 잠그거나 푼다.
- * 결과는 SharedPreferences("inside", "lat", "lng", "log")에 남겨 화면이 읽어 간다.
+ * 앱을 닫아도 동작하는 감시 서비스 (상단 알림 유지, 위치 정보는 기기 안에서만 처리).
+ *
+ * - 5초마다 GPS → Judge(히스테리시스)로 잠금/해제 판정 → 상태 표시 (실제 카메라는 제어하지 않음)
+ * - 60초 넘게 새 위치가 없으면 "GPS 손실"로 표시하고 현재 카메라 상태를 유지한다
+ * - 사용자가 감시를 끄면(wantGuard=false) 잠금 표시를 지우고 종료한다
+ * - 시스템이 서비스를 정리한 경우에는 상태를 유지한 채 다시 시작된다 (START_STICKY)
  */
 class GuardService : Service() {
 
     private val fused by lazy { LocationServices.getFusedLocationProviderClient(this) }
-    private val notifier by lazy { getSystemService(NotificationManager::class.java) }
+    private val notifier by lazy { getSystemService(NotificationManager::class.java)!! }
+    private val prefs by lazy { Geo.prefs(this) }
+    private val handler = Handler(Looper.getMainLooper())
+    private lateinit var judge: Judge
 
     private val callback = object : LocationCallback() {
         override fun onLocationResult(result: LocationResult) {
             val loc = result.lastLocation ?: return
-            handle(GeoPoint(loc.latitude, loc.longitude))
+            val ageMs = (SystemClock.elapsedRealtimeNanos() - loc.elapsedRealtimeNanos) / 1_000_000
+            if (ageMs > 30_000) return // 오래된 위치는 버림
+            handle(GeoPoint(loc.latitude, loc.longitude), if (loc.hasAccuracy()) loc.accuracy else 999f)
+        }
+    }
+
+    private val watchdog = object : Runnable {
+        override fun run() {
+            val last = prefs.getLong("fixTime", 0L)
+            if (last > 0 && System.currentTimeMillis() - last > 60_000 && prefs.getString("gps", "") != "lost") {
+                prefs.edit().putString("gps", "lost").apply()
+                Geo.addLog(this@GuardService, "⚠ GPS 신호 없음 · 현재 상태 유지")
+                notifier.notify(ID, notification("⚠ GPS 신호 없음 · 현재 카메라 상태 유지"))
+            }
+            handler.postDelayed(this, 20_000)
         }
     }
 
     override fun onBind(intent: Intent?) = null
 
-    @SuppressLint("MissingPermission") // 권한은 화면에서 받은 뒤에만 서비스를 시작한다
+    @SuppressLint("MissingPermission")
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         notifier.createNotificationChannel(
             NotificationChannel(CHANNEL, "부대 출입 감시", NotificationManager.IMPORTANCE_LOW)
         )
-        startForeground(1, notification("위치 확인 중…"), ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION)
-        val request = LocationRequest.Builder(Priority.PRIORITY_HIGH_ACCURACY, 5000L).build()
+        try {
+            startForeground(ID, notification(stateText()), ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION)
+        } catch (e: Exception) {
+            // 백그라운드 시작 제한, 위치 권한 없음 등: 조용히 멈추고 이유를 남긴다
+            prefs.edit().putBoolean("running", false)
+                .putString("lastError", "감시를 시작할 수 없습니다: ${e.message}").apply()
+            stopSelf()
+            return START_NOT_STICKY
+        }
+
+        val saved = prefs.getInt("inside", -1)
+        judge = Judge(if (saved == -1) null else saved == 1)
+        val request = LocationRequest.Builder(Priority.PRIORITY_HIGH_ACCURACY, 5000L)
+            .setMinUpdateIntervalMillis(3000L)
+            .build()
+        fused.removeLocationUpdates(callback)
         fused.requestLocationUpdates(request, callback, Looper.getMainLooper())
-        Geo.prefs(this).edit().putBoolean("running", true).apply()
+        handler.removeCallbacks(watchdog)
+        handler.postDelayed(watchdog, 20_000)
+        val e = prefs.edit().putBoolean("running", true).putString("gps", "waiting")
+        if (prefs.getString("lastError", null)?.startsWith("감시를 시작") == true) e.remove("lastError")
+        e.apply()
         return START_STICKY
     }
 
     override fun onDestroy() {
         fused.removeLocationUpdates(callback)
-        AdminReceiver.setCameraBlocked(this, false) // 감시를 끄면 카메라는 풀어 둔다
-        Geo.prefs(this).edit().putBoolean("running", false).putInt("inside", -1).apply()
-        Geo.addLog(this, "■ 감시 중지 · 카메라 허용")
+        handler.removeCallbacks(watchdog)
+        val userStopped = !prefs.getBoolean("wantGuard", true)
+        prefs.edit().putBoolean("running", false).apply()
+        if (userStopped) {
+            prefs.edit().putInt("inside", -1).apply()
+            Geo.addLog(this, "■ 감시 중지")
+        }
         super.onDestroy()
     }
 
-    private fun handle(p: GeoPoint) {
-        val inside = Geo.contains(Geo.loadArea(this), p)
-        val prefs = Geo.prefs(this)
-        val prev = prefs.getInt("inside", -1)
-        val now = if (inside) 1 else 0
+    private fun handle(p: GeoPoint, accuracy: Float) {
+        val area = Geo.loadArea(this)
+        val inside = Geo.contains(area, p)
+        val used = judge.feed(inside, Geo.distanceToEdgeM(area, p), accuracy)
         prefs.edit()
             .putString("lat", p.latitude.toString())
             .putString("lng", p.longitude.toString())
-            .putInt("inside", now)
+            .putFloat("acc", accuracy)
+            .putLong("fixTime", System.currentTimeMillis())
+            .putString("gps", if (used) "ok" else "poor")
             .apply()
-        if (prev == now) return
 
-        val real = AdminReceiver.setCameraBlocked(this, inside)
-        val mode = if (real) "실제" else "시뮬레이션"
-        Geo.addLog(this, if (inside) "🔒 자동 잠금 · 실제 위치 ($mode)" else "🔓 자동 해제 · 실제 위치 ($mode)")
-        notifier.notify(1, notification(if (inside) "🔒 부대 구역 안 · 카메라 잠금" else "🔓 부대 구역 밖 · 카메라 허용"))
+        val now = judge.locked ?: return
+        val prev = prefs.getInt("inside", -1)
+        if (prev == (if (now) 1 else 0)) return
+
+        prefs.edit().putInt("inside", if (now) 1 else 0).apply()
+        Geo.addLog(this, if (now) "🔒 카메라 자동 잠금 · 실제 위치" else "🔓 카메라 자동 해제 · 실제 위치")
+        notifier.notify(ID, notification(stateText()))
+    }
+
+    private fun stateText() = when (prefs.getInt("inside", -1)) {
+        1 -> "🔒 부대 구역 안 · 카메라 잠금"
+        0 -> "🔓 부대 구역 밖 · 카메라 해제"
+        else -> "위치 확인 중…"
     }
 
     private fun notification(text: String): Notification {
@@ -88,5 +142,27 @@ class GuardService : Service() {
 
     companion object {
         private const val CHANNEL = "guard"
+        private const val ID = 1
+
+        /** 감시 시작 (사용자가 켜 둔 경우). 실패하면 이유를 lastError에 남긴다. */
+        fun start(ctx: Context) {
+            try {
+                ctx.startForegroundService(Intent(ctx, GuardService::class.java))
+            } catch (e: Exception) {
+                Geo.prefs(ctx).edit().putString("lastError", "감시를 시작할 수 없습니다: ${e.message}").apply()
+            }
+        }
+
+        /** 감시 중지: 사용자가 끈 것으로 기록하고 종료 (잠금 표시 해제) */
+        fun stop(ctx: Context) {
+            val prefs = Geo.prefs(ctx)
+            prefs.edit().putBoolean("wantGuard", false).apply()
+            if (!prefs.getBoolean("running", false)) {
+                // 서비스가 이미 없으면 onDestroy가 오지 않으므로 여기서 직접 정리한다
+                prefs.edit().putInt("inside", -1).apply()
+                Geo.addLog(ctx, "■ 감시 중지")
+            }
+            ctx.stopService(Intent(ctx, GuardService::class.java))
+        }
     }
 }

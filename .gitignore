@@ -3,3 +3,6 @@ build/
 .idea/
 local.properties
 *.iml
+*.jks
+*.keystore
+KEYSTORE_BASE64.txt

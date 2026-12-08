@@ -23,6 +23,9 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import org.osmdroid.config.Configuration
 import org.osmdroid.tileprovider.tilesource.OnlineTileSourceBase
 import org.osmdroid.util.BoundingBox
@@ -87,7 +90,7 @@ class MainActivity : Activity() {
     private lateinit var areaSummary: TextView
     private lateinit var guardSummary: TextView
     private lateinit var guardButton: Button
-    private lateinit var releaseButton: Button
+    private lateinit var errorText: TextView
     private lateinit var mapBox: LinearLayout
     private lateinit var mapHint: TextView
     private lateinit var setupButtons: LinearLayout
@@ -112,7 +115,7 @@ class MainActivity : Activity() {
             map.invalidate()
             val inside = Geo.contains(area, p)
             if (demoInside != null && demoInside != inside) {
-                Geo.addLog(this@MainActivity, if (inside) "🔒 자동 잠금 · 가상 인원" else "🔓 자동 해제 · 가상 인원")
+                Geo.addLog(this@MainActivity, if (inside) "🔒 카메라 자동 잠금 · 가상 인원" else "🔓 카메라 자동 해제 · 가상 인원")
             }
             demoInside = inside
             showHero(inside, "가상 인원 · 시범 운용")
@@ -123,7 +126,7 @@ class MainActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         Configuration.getInstance().load(this, getSharedPreferences("osmdroid", MODE_PRIVATE))
-        Configuration.getInstance().userAgentValue = "CamGuard-demo/0.8"
+        Configuration.getInstance().userAgentValue = "CamGuard/1.0"
         window.statusBarColor = bg
         area = Geo.loadArea(this)
 
@@ -157,20 +160,19 @@ class MainActivity : Activity() {
         root.addView(hero, spaced())
 
         // ----- 홈 -----
-        guardSummary = text("", 14f, textMain).apply { setPadding(0, 0, 0, dp(10)) }
+        guardSummary = text("", 14f, textMain).apply { setPadding(0, 0, 0, dp(10)); setLineSpacing(0f, 1.25f) }
+        errorText = text("", 13f, amber).apply { setPadding(0, 0, 0, dp(10)) }
         guardButton = pill("", slate, textMain) { toggleGuard() }
-        releaseButton = pill("관리자 해제 (앱 삭제 전)", Color.TRANSPARENT, red, stroke = red) {
-            stopService(Intent(this, GuardService::class.java))
-            AdminReceiver.releaseOwner(this)
-            refresh()
-        }
         areaSummary = text("", 14f, textMain).apply { setPadding(0, 0, 0, dp(10)) }
         val homeBox = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            addView(card("감시 · 차단", guardSummary, guardButton), spaced())
+            addView(pill("🚨  비상 카메라 해제", red, Color.WHITE) { emergencyUnlock() }, spaced())
+            addView(card("감시 · 차단 상태", guardSummary, errorText, guardButton), spaced())
             addView(card("부대 구역", areaSummary, pill("🗺  구역 설정 (지도 · MGRS)", slate, textMain) { go(Screen.SETUP) }), spaced())
             addView(pill("▶  시범 운용 시작", blue, Color.WHITE) { go(Screen.DEMO) }, spaced())
-            addView(releaseButton, spaced())
+            addView(pill("⚙  설정 마법사 (권한)", slate, textMain) {
+                startActivity(Intent(this@MainActivity, WizardActivity::class.java))
+            }, spaced())
         }
         homeScroll = ScrollView(this).apply { addView(homeBox) }
         root.addView(homeScroll, LinearLayout.LayoutParams(-1, 0, 1f))
@@ -230,7 +232,9 @@ class MainActivity : Activity() {
 
         setContentView(root)
         go(Screen.HOME)
-        askPermissions()
+        if (!prefs.getBoolean("wizardDone", false)) {
+            startActivity(Intent(this, WizardActivity::class.java))
+        }
     }
 
     override fun onResume() {
@@ -276,44 +280,51 @@ class MainActivity : Activity() {
         if (need.isNotEmpty()) requestPermissions(need.toTypedArray(), 1)
     }
 
-    /** 사용자가 끄지 않았다면 감시 서비스를 켠다 (위치 권한이 있을 때만 가능) */
+    /** 사용자가 켜 둔 경우 감시 서비스를 (다시) 켠다. 이미 돌고 있으면 위치 요청만 갱신된다. */
     private fun startGuardIfWanted() {
-        if (!prefs.getBoolean("wantGuard", true)) return
+        if (!prefs.getBoolean("wantGuard", false)) return
         if (!granted(Manifest.permission.ACCESS_FINE_LOCATION)) return
         if (!prefs.getBoolean("running", false)) Geo.addLog(this, "▶ 감시 시작")
-        // 이미 돌고 있어도 다시 보내면 위치 요청만 갱신된다 (시스템이 서비스를 정리한 경우 대비)
-        startForegroundService(Intent(this, GuardService::class.java))
+        GuardService.start(this)
     }
 
     private fun toggleGuard() {
-        val on = !prefs.getBoolean("running", false)
-        prefs.edit().putBoolean("wantGuard", on).apply()
-        if (on) {
-            if (!granted(Manifest.permission.ACCESS_FINE_LOCATION)) {
-                askPermissions()
-                return
-            }
-            startGuardIfWanted()
-        } else {
-            stopService(Intent(this, GuardService::class.java))
+        if (prefs.getBoolean("running", false)) {
+            GuardService.stop(this)
+            return
         }
+        if (!granted(Manifest.permission.ACCESS_FINE_LOCATION)) {
+            askPermissions()
+            return
+        }
+        prefs.edit().putBoolean("wantGuard", true).apply()
+        startGuardIfWanted()
+    }
+
+    /** 비상 해제: 감시를 멈추고(다시 잠기지 않게) 잠금 표시를 지운다 */
+    private fun emergencyUnlock() {
+        GuardService.stop(this)
+        prefs.edit().putInt("inside", -1).apply()
+        Geo.addLog(this, "🚨 비상 해제 · 카메라 해제, 감시 중지")
+        AlertDialog.Builder(this).setTitle("비상 카메라 해제")
+            .setMessage("카메라 잠금을 해제하고 감시를 멈췄습니다.\n다시 켜려면 '감시 켜기'를 누르세요.")
+            .setPositiveButton("확인", null).show()
+        refresh()
     }
 
     // ---------- 화면 갱신 ----------
 
     private fun refresh() {
         val running = prefs.getBoolean("running", false)
-        val owner = AdminReceiver.isDeviceOwner(this)
+        val inside = prefs.getInt("inside", -1)
 
         if (screen != Screen.DEMO) {
             when {
                 !granted(Manifest.permission.ACCESS_FINE_LOCATION) -> showHero(null, "위치 권한이 필요합니다 (시범 운용은 가능)")
                 !running -> showHero(null, "감시가 꺼져 있습니다")
-                else -> when (prefs.getInt("inside", -1)) {
-                    1 -> showHero(true, if (owner) "실제 위치 · 실제 카메라 잠금" else "실제 위치 · 시뮬레이션")
-                    0 -> showHero(false, if (owner) "실제 위치 · 실제 카메라 허용" else "실제 위치 · 시뮬레이션")
-                    else -> showHero(null, "현재 위치 확인 중…")
-                }
+                inside == 1 -> showHero(true, "부대 구역 안 · 카메라 잠금")
+                inside == 0 -> showHero(false, "부대 구역 밖 · 카메라 해제")
+                else -> showHero(null, "현재 위치 확인 중…")
             }
             val lat = prefs.getString("lat", null)?.toDoubleOrNull()
             val lng = prefs.getString("lng", null)?.toDoubleOrNull()
@@ -323,14 +334,39 @@ class MainActivity : Activity() {
             }
         }
 
-        guardSummary.text = buildString {
-            append("백그라운드 감시: ").append(if (running) "켜짐 (앱을 닫아도 동작)" else "꺼짐")
-            append("\n실제 카메라 차단: ").append(
-                if (owner) "사용 (관리자 등록됨)" else "시뮬레이션 (관리자 미등록)"
-            )
+        val fixTime = prefs.getLong("fixTime", 0L)
+        val gps = when (prefs.getString("gps", "")) {
+            "ok" -> "수신 양호"
+            "poor" -> "정확도 낮음 (판정 보류)"
+            "lost" -> "신호 없음 (현재 상태 유지)"
+            "waiting" -> "수신 대기 중"
+            else -> "-"
         }
+        guardSummary.text = buildString {
+            append("카메라: ").append(
+                when {
+                    !running -> "해제"
+                    inside == 1 -> "잠금"
+                    inside == 0 -> "해제"
+                    else -> "판정 대기"
+                }
+            )
+            append("\n백그라운드 감시: ").append(if (running) "켜짐 (앱을 닫아도 동작)" else "꺼짐")
+            append("\nGPS: $gps")
+            if (fixTime > 0) {
+                append("\n마지막 갱신 ").append(SimpleDateFormat("HH:mm:ss", Locale.KOREA).format(Date(fixTime)))
+                append(" · 오차 약 ${prefs.getFloat("acc", 0f).toInt()}m")
+            }
+        }
+        val err = prefs.getString("lastError", null)
+        errorText.text = when {
+            err != null -> "⚠ $err\n→ 앱을 연 상태에서 '감시 켜기'를 누르고, 위치 권한을 확인하세요"
+            !granted(Manifest.permission.ACCESS_FINE_LOCATION) -> "⚠ 위치 권한이 없습니다 → 설정 마법사"
+            prefs.getString("gps", "") == "lost" -> "⚠ GPS 신호가 없습니다 → 실외로 이동하거나 기기 위치를 켜세요"
+            else -> ""
+        }
+        errorText.visibility = if (errorText.text.isEmpty()) View.GONE else View.VISIBLE
         guardButton.text = if (running) "■  감시 끄기" else "▶  감시 켜기"
-        releaseButton.visibility = if (owner && screen == Screen.HOME) View.VISIBLE else View.GONE
 
         areaSummary.text = (if (Geo.isCustom(this)) "직접 지정한 구역" else "기본 구역 (원주 통일아파트 부근)") +
             "\n꼭짓점 ${area.size}개"
@@ -339,8 +375,8 @@ class MainActivity : Activity() {
 
     private fun showHero(inside: Boolean?, sub: String) {
         when (inside) {
-            true -> { hero.background = round(red, 18); heroIcon.text = "🔒"; heroTitle.text = "자동 잠금" }
-            false -> { hero.background = round(green, 18); heroIcon.text = "🔓"; heroTitle.text = "자동 해제" }
+            true -> { hero.background = round(red, 18); heroIcon.text = "🔒"; heroTitle.text = "카메라 잠금" }
+            false -> { hero.background = round(green, 18); heroIcon.text = "🔓"; heroTitle.text = "카메라 해제" }
             null -> { hero.background = round(gray, 18); heroIcon.text = "📡"; heroTitle.text = "대기 중" }
         }
         heroSub.text = sub
