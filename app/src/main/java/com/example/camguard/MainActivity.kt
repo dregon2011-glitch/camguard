@@ -130,7 +130,7 @@ class MainActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         Configuration.getInstance().load(this, getSharedPreferences("osmdroid", MODE_PRIVATE))
-        Configuration.getInstance().userAgentValue = "CamGuard/1.1"
+        Configuration.getInstance().userAgentValue = "CamGuard/1.2"
         window.statusBarColor = bg
         area = Geo.loadArea(this)
 
@@ -252,8 +252,8 @@ class MainActivity : Activity() {
     /** 알림의 "카메라 잠그기 / 카메라 잠금 해제" 버튼으로 들어온 경우 */
     private fun handleIntent(i: Intent?) {
         when (i?.action) {
-            CameraStatusManager.ACTION_LOCK -> { if (screen != Screen.HOME) go(Screen.HOME); startLock() }
-            CameraStatusManager.ACTION_UNLOCK -> { if (screen != Screen.HOME) go(Screen.HOME); startUnlock() }
+            CameraStatusManager.ACTION_LOCK -> { if (screen != Screen.HOME) go(Screen.HOME) }
+            CameraStatusManager.ACTION_UNLOCK -> { if (screen != Screen.HOME) go(Screen.HOME) }
         }
         setIntent(Intent()) // 화면 회전 등으로 다시 처리되지 않게
     }
@@ -343,22 +343,25 @@ class MainActivity : Activity() {
                 .setPositiveButton("확인", null).show()
             return
         }
+        if (CameraPrivacyAccessibilityService.request(this, false)) return
         AlertDialog.Builder(this).setTitle("카메라 잠그기")
             .setMessage("안드로이드 보안 정책상 앱이 카메라를 직접 끌 수 없습니다. 아래 방법으로 '카메라 액세스'를 꺼 주세요.\n\n${cam.guide}\n\n끈 뒤 CamGuard로 돌아오면 확인합니다.")
             .setPositiveButton("설정 열기") { _, _ ->
                 CameraStatusManager.startBlock(this)
                 if (!cam.requestBlock(this)) toast("설정 화면을 열 수 없습니다. 빠른 설정을 이용하세요")
             }
-            .setNeutralButton("빠른 설정에서 끔") { _, _ ->
-                CameraStatusManager.startBlock(this)
-                refresh()
-                askResultIfPending()
+            .setNeutralButton("1회 접근성 설정") { _, _ ->
+                AlertDialog.Builder(this).setTitle("접근성 서비스 사용 안내")
+                    .setMessage("사용자가 버튼을 직접 누를 때만 빠른 설정의 카메라 액세스를 조작합니다. 다른 화면이나 개인정보를 수집하지 않습니다. 서비스는 언제든 해제할 수 있습니다. 시스템이 제한하는 경우 수동 설정을 사용해야 합니다.")
+                    .setPositiveButton("접근성 설정 열기") { _, _ -> startActivity(Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
+                    .setNegativeButton("취소", null).show()
             }
             .setNegativeButton("취소", null)
             .show()
     }
 
     private fun startUnlock() {
+        if (CameraPrivacyAccessibilityService.request(this, true)) return
         AlertDialog.Builder(this).setTitle("카메라 잠금 해제")
             .setMessage("보안구역에서 이탈했습니다. CamGuard 안내로 끈 '카메라 액세스'를 다시 켤 수 있습니다.\n\n${cam.guide}")
             .setPositiveButton("설정 열기") { _, _ ->
@@ -446,7 +449,7 @@ class MainActivity : Activity() {
                 CameraStatusManager.State.OUTSIDE -> "🟢"
                 CameraStatusManager.State.NEED_BLOCK, CameraStatusManager.State.IN_PROGRESS -> "📷"
                 CameraStatusManager.State.OVERDUE -> "⚠"
-                CameraStatusManager.State.VERIFIED, CameraStatusManager.State.USER_CONFIRMED -> "🔒"
+                CameraStatusManager.State.VERIFIED, CameraStatusManager.State.USER_CONFIRMED, CameraStatusManager.State.UI_OBSERVED -> "🔒"
                 CameraStatusManager.State.NEED_UNBLOCK -> "🔓"
                 else -> "❔"
             }

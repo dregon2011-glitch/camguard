@@ -45,9 +45,9 @@ jobs:
           if grep -qi "testOnly" manifest.txt; then echo "::error::testOnly가 들어 있습니다"; exit 1; fi
           grep -E "versionCode|versionName" manifest.txt | head -2
           $BT/apksigner verify --print-certs "$APK"
-          cp "$APK" CamGuard-v1.1.apk
+          cp "$APK" CamGuard-v1.2.apk
 
       - uses: actions/upload-artifact@v4
         with:
           name: camguard-apk
-          path: CamGuard-v1.1.apk
+          path: CamGuard-v1.2.apk

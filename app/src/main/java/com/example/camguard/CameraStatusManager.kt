@@ -28,6 +28,7 @@ object CameraStatusManager {
         IN_PROGRESS("카메라 차단 설정 진행 중", Tone.ORANGE),
         VERIFIED("카메라 차단 확인", Tone.BLUE),
         USER_CONFIRMED("사용자 차단 확인 · 시스템 검증 불가", Tone.BLUE),
+        UI_OBSERVED("카메라 액세스 꺼짐 · 마지막 화면 확인", Tone.BLUE),
         UNKNOWN("카메라 상태 확인 불가", Tone.GRAY),
         UNSUPPORTED("카메라 제한 기능 미지원", Tone.GRAY),
         NEED_UNBLOCK("카메라 해제 필요", Tone.GREEN),
@@ -58,6 +59,7 @@ object CameraStatusManager {
             if (pending == "block") return State.IN_PROGRESS
             return when (p.getString("camConfirm", "")) {
                 "blocked" -> State.USER_CONFIRMED
+                "ui_off" -> State.UI_OBSERVED
                 "unsure" -> State.UNKNOWN
                 else -> if (System.currentTimeMillis() - p.getLong("entryTime", 0L) > OVERDUE_MS) State.OVERDUE
                 else State.NEED_BLOCK
@@ -117,6 +119,21 @@ object CameraStatusManager {
     fun startBlock(ctx: Context) = Geo.prefs(ctx).edit().putString("pending", "block").apply()
     fun startUnblock(ctx: Context) = Geo.prefs(ctx).edit().putString("pending", "unblock").apply()
 
+    fun uiObserved(ctx: Context, on: Boolean, changedFromOn: Boolean) {
+        val p = Geo.prefs(ctx)
+        val e = p.edit().putString("pending", "")
+        if (on) {
+            e.putBoolean("autoBlocked", false).putBoolean("blockedByCamGuard", false)
+                .putString("camConfirm", "")
+        } else {
+            e.putString("camConfirm", "ui_off")
+            if (changedFromOn) e.putBoolean("autoBlocked", true).putBoolean("blockedByCamGuard", true)
+        }
+        e.apply()
+        Geo.addLog(ctx, if (on) "카메라 액세스 켜짐 (화면 확인)" else "카메라 액세스 꺼짐 (화면 확인)")
+        cancel(ctx)
+    }
+
     fun userConfirmedBlocked(ctx: Context) {
         Geo.prefs(ctx).edit().putString("camConfirm", "blocked").putString("pending", "")
             .putBoolean("blockedByCamGuard", true).apply()
@@ -132,7 +149,7 @@ object CameraStatusManager {
     }
 
     fun userConfirmedUnblocked(ctx: Context) {
-        Geo.prefs(ctx).edit().putBoolean("blockedByCamGuard", false).putString("pending", "").apply()
+        Geo.prefs(ctx).edit().putBoolean("blockedByCamGuard", false).putBoolean("autoBlocked", false).putString("pending", "").apply()
         Geo.addLog(ctx, "🔓 카메라 해제 (사용자 확인)")
         cancel(ctx)
     }
@@ -168,7 +185,7 @@ object CameraStatusManager {
 
     private fun open(ctx: Context, action: String, req: Int): PendingIntent = PendingIntent.getActivity(
         ctx, req,
-        Intent(ctx, MainActivity::class.java).setAction(action).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
+        Intent(ctx, if (action == ACTION_LOCK || action == ACTION_UNLOCK) CameraActionActivity::class.java else MainActivity::class.java).setAction(action).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
         PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
     )
 }
