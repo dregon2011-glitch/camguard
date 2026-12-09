@@ -91,6 +91,8 @@ class MainActivity : Activity() {
     private lateinit var guardSummary: TextView
     private lateinit var guardButton: Button
     private lateinit var errorText: TextView
+    private lateinit var camButton: Button
+    private var confirmDialogShown = false
     private lateinit var mapBox: LinearLayout
     private lateinit var mapHint: TextView
     private lateinit var setupButtons: LinearLayout
@@ -115,10 +117,12 @@ class MainActivity : Activity() {
             map.invalidate()
             val inside = Geo.contains(area, p)
             if (demoInside != null && demoInside != inside) {
-                Geo.addLog(this@MainActivity, if (inside) "🔒 카메라 자동 잠금 · 가상 인원" else "🔓 카메라 자동 해제 · 가상 인원")
+                Geo.addLog(this@MainActivity, if (inside) "🛡 보안구역 진입 · 가상 인원 (시연)" else "🛡 보안구역 이탈 · 가상 인원 (시연)")
             }
             demoInside = inside
-            showHero(inside, "가상 인원 · 시범 운용")
+            // 시연은 실제 카메라와 무관: 보안구역 상태와 안내만 보여준다
+            if (inside) showTone(amber, "🛡", "보안구역 진입 (시연)", "실제 상황이면 '카메라 잠그기' 안내 알림이 뜹니다")
+            else showTone(green, "🟢", "보안구역 외부 (시연)", "가상 인원 · 실제 카메라와 무관")
             handler.postDelayed(this, 100)
         }
     }
@@ -126,7 +130,7 @@ class MainActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         Configuration.getInstance().load(this, getSharedPreferences("osmdroid", MODE_PRIVATE))
-        Configuration.getInstance().userAgentValue = "CamGuard/1.0"
+        Configuration.getInstance().userAgentValue = "CamGuard/1.1"
         window.statusBarColor = bg
         area = Geo.loadArea(this)
 
@@ -138,7 +142,7 @@ class MainActivity : Activity() {
 
         // 헤더
         root.addView(text("CamGuard", 24f, textMain, bold = true))
-        root.addView(text("부대 출입 카메라 자동 통제 · 시범 앱", 13f, textSub).apply {
+        root.addView(text("보안구역 카메라 접근 안내 · 사용자 동의형", 13f, textSub).apply {
             setPadding(0, dp(2), 0, dp(12))
         })
 
@@ -164,15 +168,17 @@ class MainActivity : Activity() {
         errorText = text("", 13f, amber).apply { setPadding(0, 0, 0, dp(10)) }
         guardButton = pill("", slate, textMain) { toggleGuard() }
         areaSummary = text("", 14f, textMain).apply { setPadding(0, 0, 0, dp(10)) }
+        camButton = pill("", blue, Color.WHITE) { onCamButton() }
         val homeBox = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            addView(pill("🚨  비상 카메라 해제", red, Color.WHITE) { emergencyUnlock() }, spaced())
-            addView(card("감시 · 차단 상태", guardSummary, errorText, guardButton), spaced())
+            addView(camButton, spaced())
+            addView(card("보안구역 · 카메라 상태", guardSummary, errorText, guardButton), spaced())
             addView(card("부대 구역", areaSummary, pill("🗺  구역 설정 (지도 · MGRS)", slate, textMain) { go(Screen.SETUP) }), spaced())
             addView(pill("▶  시범 운용 시작", blue, Color.WHITE) { go(Screen.DEMO) }, spaced())
-            addView(pill("⚙  설정 마법사 (권한)", slate, textMain) {
+            addView(pill("⚙  설정 마법사 (권한 · 사용 안내)", slate, textMain) {
                 startActivity(Intent(this@MainActivity, WizardActivity::class.java))
             }, spaced())
+            addView(pill("🚨  비상 해제 (감시 중지 · 카메라 액세스 켜기)", Color.TRANSPARENT, red, stroke = red) { emergencyUnlock() }, spaced())
         }
         homeScroll = ScrollView(this).apply { addView(homeBox) }
         root.addView(homeScroll, LinearLayout.LayoutParams(-1, 0, 1f))
@@ -235,6 +241,21 @@ class MainActivity : Activity() {
         if (!prefs.getBoolean("wizardDone", false)) {
             startActivity(Intent(this, WizardActivity::class.java))
         }
+        handleIntent(intent)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        handleIntent(intent)
+    }
+
+    /** 알림의 "카메라 잠그기 / 카메라 잠금 해제" 버튼으로 들어온 경우 */
+    private fun handleIntent(i: Intent?) {
+        when (i?.action) {
+            CameraStatusManager.ACTION_LOCK -> { if (screen != Screen.HOME) go(Screen.HOME); startLock() }
+            CameraStatusManager.ACTION_UNLOCK -> { if (screen != Screen.HOME) go(Screen.HOME); startUnlock() }
+        }
+        setIntent(Intent()) // 화면 회전 등으로 다시 처리되지 않게
     }
 
     override fun onResume() {
@@ -244,6 +265,7 @@ class MainActivity : Activity() {
         if (screen == Screen.DEMO) handler.post(demoTick)
         startGuardIfWanted()
         refresh()
+        askResultIfPending()
     }
 
     override fun onPause() {
@@ -301,14 +323,99 @@ class MainActivity : Activity() {
         startGuardIfWanted()
     }
 
-    /** 비상 해제: 감시를 멈추고(다시 잠기지 않게) 잠금 표시를 지운다 */
+    // ---------- 카메라 잠금·해제 (사용자 동의형) ----------
+
+    private val cam get() = CameraStatusManager.provider
+
+    private fun onCamButton() {
+        when (CameraStatusManager.state(this, granted(Manifest.permission.ACCESS_FINE_LOCATION))) {
+            CameraStatusManager.State.NEED_UNBLOCK -> startUnlock()
+            else -> startLock()
+        }
+    }
+
+    /** 잠그기: 지원 확인 → 안내 → 시스템 설정 연결 → 복귀 시 결과 확인 */
+    private fun startLock() {
+        if (!cam.isSupported(this)) {
+            AlertDialog.Builder(this).setTitle("카메라 제한 기능 미지원")
+                .setMessage("이 기기(Android ${Build.VERSION.RELEASE})는 시스템 '카메라 액세스' 제한을 지원하지 않습니다.\n" +
+                    "Android 12 이상에서 제공되는 기능이며 일부 기기는 지원하지 않습니다. 보안 규정에 따라 별도로 조치해 주십시오.")
+                .setPositiveButton("확인", null).show()
+            return
+        }
+        AlertDialog.Builder(this).setTitle("카메라 잠그기")
+            .setMessage("안드로이드 보안 정책상 앱이 카메라를 직접 끌 수 없습니다. 아래 방법으로 '카메라 액세스'를 꺼 주세요.\n\n${cam.guide}\n\n끈 뒤 CamGuard로 돌아오면 확인합니다.")
+            .setPositiveButton("설정 열기") { _, _ ->
+                CameraStatusManager.startBlock(this)
+                if (!cam.requestBlock(this)) toast("설정 화면을 열 수 없습니다. 빠른 설정을 이용하세요")
+            }
+            .setNeutralButton("빠른 설정에서 끔") { _, _ ->
+                CameraStatusManager.startBlock(this)
+                refresh()
+                askResultIfPending()
+            }
+            .setNegativeButton("취소", null)
+            .show()
+    }
+
+    private fun startUnlock() {
+        AlertDialog.Builder(this).setTitle("카메라 잠금 해제")
+            .setMessage("보안구역에서 이탈했습니다. CamGuard 안내로 끈 '카메라 액세스'를 다시 켤 수 있습니다.\n\n${cam.guide}")
+            .setPositiveButton("설정 열기") { _, _ ->
+                CameraStatusManager.startUnblock(this)
+                if (!cam.requestUnblock(this)) toast("설정 화면을 열 수 없습니다. 빠른 설정을 이용하세요")
+            }
+            .setNeutralButton("빠른 설정에서 켬") { _, _ ->
+                CameraStatusManager.startUnblock(this)
+                askResultIfPending()
+            }
+            .setNegativeButton("계속 꺼 둠") { _, _ ->
+                CameraStatusManager.userKeepsBlocked(this)
+                refresh()
+            }
+            .show()
+    }
+
+    /** 설정에서 돌아왔을 때 사용자 확인 (시스템이 토글 상태를 알려주지 않으므로) */
+    private fun askResultIfPending() {
+        if (confirmDialogShown) return
+        when (prefs.getString("pending", "")) {
+            "block" -> {
+                confirmDialogShown = true
+                AlertDialog.Builder(this).setTitle("카메라 액세스를 껐나요?")
+                    .setMessage("안드로이드는 앱에 이 설정 값을 알려주지 않습니다. 직접 확인한 결과를 골라 주세요.\n(확인 방법: 카메라 앱을 열었을 때 '카메라 액세스 차단' 안내가 뜨거나 화면이 검게 나오면 꺼진 것입니다)")
+                    .setPositiveButton("껐어요") { _, _ -> CameraStatusManager.userConfirmedBlocked(this) }
+                    .setNeutralButton("확인 못 함") { _, _ -> CameraStatusManager.userUnsure(this) }
+                    .setNegativeButton("아직 안 껐어요") { _, _ -> CameraStatusManager.userNotYet(this) }
+                    .setOnDismissListener { confirmDialogShown = false; refresh() }
+                    .setCancelable(false)
+                    .show()
+            }
+            "unblock" -> {
+                confirmDialogShown = true
+                AlertDialog.Builder(this).setTitle("카메라 액세스를 다시 켰나요?")
+                    .setPositiveButton("켰어요") { _, _ -> CameraStatusManager.userConfirmedUnblocked(this) }
+                    .setNegativeButton("아직이요") { _, _ -> CameraStatusManager.userNotYet(this) }
+                    .setOnDismissListener { confirmDialogShown = false; refresh() }
+                    .setCancelable(false)
+                    .show()
+            }
+        }
+    }
+
+    /** 비상 해제: 감시를 멈추고(다시 안내하지 않게) 카메라 액세스를 켜도록 설정으로 연결 */
     private fun emergencyUnlock() {
         GuardService.stop(this)
-        prefs.edit().putInt("inside", -1).apply()
-        Geo.addLog(this, "🚨 비상 해제 · 카메라 해제, 감시 중지")
-        AlertDialog.Builder(this).setTitle("비상 카메라 해제")
-            .setMessage("카메라 잠금을 해제하고 감시를 멈췄습니다.\n다시 켜려면 '감시 켜기'를 누르세요.")
-            .setPositiveButton("확인", null).show()
+        prefs.edit().putInt("inside", -1).putString("pending", "").putString("camConfirm", "").apply()
+        CameraStatusManager.cancel(this)
+        Geo.addLog(this, "🚨 비상 해제 · 감시 중지")
+        AlertDialog.Builder(this).setTitle("비상 해제")
+            .setMessage("감시를 멈췄습니다. 카메라를 쓰려면 '카메라 액세스'를 다시 켜 주세요.\n\n${cam.guide}\n\n감시를 다시 켜려면 '감시 켜기'를 누르세요.")
+            .setPositiveButton("설정 열기") { _, _ ->
+                CameraStatusManager.startUnblock(this)
+                cam.requestUnblock(this)
+            }
+            .setNegativeButton("닫기", null).show()
         refresh()
     }
 
@@ -317,21 +424,55 @@ class MainActivity : Activity() {
     private fun refresh() {
         val running = prefs.getBoolean("running", false)
         val inside = prefs.getInt("inside", -1)
+        val hasLoc = granted(Manifest.permission.ACCESS_FINE_LOCATION)
+        val st = CameraStatusManager.state(this, hasLoc)
+        val zone = when {
+            !hasLoc -> "위치 권한 없음"
+            !running -> "감시 꺼짐"
+            inside == 1 -> "내부"
+            inside == 0 -> "외부"
+            else -> "확인 중"
+        }
 
         if (screen != Screen.DEMO) {
-            when {
-                !granted(Manifest.permission.ACCESS_FINE_LOCATION) -> showHero(null, "위치 권한이 필요합니다 (시범 운용은 가능)")
-                !running -> showHero(null, "감시가 꺼져 있습니다")
-                inside == 1 -> showHero(true, "부대 구역 안 · 카메라 잠금")
-                inside == 0 -> showHero(false, "부대 구역 밖 · 카메라 해제")
-                else -> showHero(null, "현재 위치 확인 중…")
+            val color = when (st.tone) {
+                CameraStatusManager.Tone.GREEN -> green
+                CameraStatusManager.Tone.ORANGE -> amber
+                CameraStatusManager.Tone.RED -> red
+                CameraStatusManager.Tone.BLUE -> blue
+                CameraStatusManager.Tone.GRAY -> gray
             }
+            val icon = when (st) {
+                CameraStatusManager.State.OUTSIDE -> "🟢"
+                CameraStatusManager.State.NEED_BLOCK, CameraStatusManager.State.IN_PROGRESS -> "📷"
+                CameraStatusManager.State.OVERDUE -> "⚠"
+                CameraStatusManager.State.VERIFIED, CameraStatusManager.State.USER_CONFIRMED -> "🔒"
+                CameraStatusManager.State.NEED_UNBLOCK -> "🔓"
+                else -> "❔"
+            }
+            showTone(color, icon, st.label, "보안구역(GPS): $zone")
             val lat = prefs.getString("lat", null)?.toDoubleOrNull()
             val lng = prefs.getString("lng", null)?.toDoubleOrNull()
             if (lat != null && lng != null) {
                 person.position = GeoPoint(lat, lng)
                 map.invalidate()
             }
+        }
+
+        // 상황에 맞는 큰 버튼
+        when (st) {
+            CameraStatusManager.State.NEED_BLOCK, CameraStatusManager.State.OVERDUE,
+            CameraStatusManager.State.IN_PROGRESS, CameraStatusManager.State.UNKNOWN -> {
+                camButton.text = "🔒  카메라 잠그기"
+                camButton.background = round(if (st == CameraStatusManager.State.OVERDUE) red else amber, 14)
+                camButton.visibility = View.VISIBLE
+            }
+            CameraStatusManager.State.NEED_UNBLOCK -> {
+                camButton.text = "🔓  카메라 잠금 해제"
+                camButton.background = round(green, 14)
+                camButton.visibility = View.VISIBLE
+            }
+            else -> camButton.visibility = View.GONE
         }
 
         val fixTime = prefs.getLong("fixTime", 0L)
@@ -343,14 +484,11 @@ class MainActivity : Activity() {
             else -> "-"
         }
         guardSummary.text = buildString {
-            append("카메라: ").append(
-                when {
-                    !running -> "해제"
-                    inside == 1 -> "잠금"
-                    inside == 0 -> "해제"
-                    else -> "판정 대기"
-                }
-            )
+            append("보안구역(GPS): $zone")
+            append("\n카메라: ${st.label}")
+            append("\n제한 방식: ${cam.name}")
+            append("\n기기 지원: ").append(if (cam.isSupported(this@MainActivity)) "지원 (Android 12+ 카메라 액세스)" else "미지원")
+            append("\n차단 검증: ").append(if (cam.canVerify) "시스템 검증" else "불가 (공개 API 없음 · 사용자 확인)")
             append("\n백그라운드 감시: ").append(if (running) "켜짐 (앱을 닫아도 동작)" else "꺼짐")
             append("\nGPS: $gps")
             if (fixTime > 0) {
@@ -361,7 +499,9 @@ class MainActivity : Activity() {
         val err = prefs.getString("lastError", null)
         errorText.text = when {
             err != null -> "⚠ $err\n→ 앱을 연 상태에서 '감시 켜기'를 누르고, 위치 권한을 확인하세요"
-            !granted(Manifest.permission.ACCESS_FINE_LOCATION) -> "⚠ 위치 권한이 없습니다 → 설정 마법사"
+            !hasLoc -> "⚠ 위치 권한이 없습니다 → 설정 마법사"
+            Build.VERSION.SDK_INT >= 33 && !granted(Manifest.permission.POST_NOTIFICATIONS) ->
+                "⚠ 알림 권한이 없어 진입·이탈 안내가 표시되지 않습니다 → 설정 마법사"
             prefs.getString("gps", "") == "lost" -> "⚠ GPS 신호가 없습니다 → 실외로 이동하거나 기기 위치를 켜세요"
             else -> ""
         }
@@ -373,12 +513,10 @@ class MainActivity : Activity() {
         logText.text = prefs.getString("log", "").takeUnless { it.isNullOrBlank() } ?: "기록 없음"
     }
 
-    private fun showHero(inside: Boolean?, sub: String) {
-        when (inside) {
-            true -> { hero.background = round(red, 18); heroIcon.text = "🔒"; heroTitle.text = "카메라 잠금" }
-            false -> { hero.background = round(green, 18); heroIcon.text = "🔓"; heroTitle.text = "카메라 해제" }
-            null -> { hero.background = round(gray, 18); heroIcon.text = "📡"; heroTitle.text = "대기 중" }
-        }
+    private fun showTone(color: Int, icon: String, title: String, sub: String) {
+        hero.background = round(color, 18)
+        heroIcon.text = icon
+        heroTitle.text = title
         heroSub.text = sub
     }
 

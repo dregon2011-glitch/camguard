@@ -22,9 +22,10 @@ import org.osmdroid.util.GeoPoint
 /**
  * 앱을 닫아도 동작하는 감시 서비스 (상단 알림 유지, 위치 정보는 기기 안에서만 처리).
  *
- * - 5초마다 GPS → Judge(히스테리시스)로 잠금/해제 판정 → 상태 표시 (실제 카메라는 제어하지 않음)
+ * - 5초마다 GPS → Judge(히스테리시스)로 보안구역 진입/이탈 판정 → CameraStatusManager가 안내 알림
+ *   (카메라 차단은 사용자가 시스템 설정에서 직접 한다. 앱은 차단 여부를 꾸며 표시하지 않는다)
  * - 60초 넘게 새 위치가 없으면 "GPS 손실"로 표시하고 현재 카메라 상태를 유지한다
- * - 사용자가 감시를 끄면(wantGuard=false) 잠금 표시를 지우고 종료한다
+ * - 사용자가 감시를 끄면(wantGuard=false) 보안구역 판정을 지우고 종료한다
  * - 시스템이 서비스를 정리한 경우에는 상태를 유지한 채 다시 시작된다 (START_STICKY)
  */
 class GuardService : Service() {
@@ -52,6 +53,7 @@ class GuardService : Service() {
                 Geo.addLog(this@GuardService, "⚠ GPS 신호 없음 · 현재 상태 유지")
                 notifier.notify(ID, notification("⚠ GPS 신호 없음 · 현재 카메라 상태 유지"))
             }
+            CameraStatusManager.checkOverdue(this@GuardService)
             handler.postDelayed(this, 20_000)
         }
     }
@@ -117,13 +119,13 @@ class GuardService : Service() {
         if (prev == (if (now) 1 else 0)) return
 
         prefs.edit().putInt("inside", if (now) 1 else 0).apply()
-        Geo.addLog(this, if (now) "🔒 카메라 자동 잠금 · 실제 위치" else "🔓 카메라 자동 해제 · 실제 위치")
+        CameraStatusManager.onZoneChanged(this, now)
         notifier.notify(ID, notification(stateText()))
     }
 
     private fun stateText() = when (prefs.getInt("inside", -1)) {
-        1 -> "🔒 부대 구역 안 · 카메라 잠금"
-        0 -> "🔓 부대 구역 밖 · 카메라 해제"
+        1 -> "보안구역 내부 · 카메라 접근 차단 필요"
+        0 -> "보안구역 외부"
         else -> "위치 확인 중…"
     }
 
@@ -153,7 +155,7 @@ class GuardService : Service() {
             }
         }
 
-        /** 감시 중지: 사용자가 끈 것으로 기록하고 종료 (잠금 표시 해제) */
+        /** 감시 중지: 사용자가 끈 것으로 기록하고 종료 */
         fun stop(ctx: Context) {
             val prefs = Geo.prefs(ctx)
             prefs.edit().putBoolean("wantGuard", false).apply()
